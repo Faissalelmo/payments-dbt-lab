@@ -1,0 +1,30 @@
+version: 2
+
+# The three daily files (spec: docs/file_formats.md), read straight from disk by DuckDB.
+# Every column is read as text and BY NAME (union_by_name): a changed column order can never swap values (finding P8).
+# Which day is read comes from the `day` variable; '*' reads every day folder.
+
+sources:
+  - name: raw
+    description: "Daily files from the payment processor and the bank, in <raw_dir>/<day>/. Fictional data from gen/generate.py."
+    tables:
+      - name: payments
+        description: "payments.csv: one UTC day of card payments and refunds from the payment processor."
+        config:
+          meta:
+            external_location: "read_csv('{{ var('raw_dir') }}/{{ var('day') }}/payments.csv', all_varchar = true, header = true, union_by_name = true, filename = true, auto_detect = true)"
+      - name: settlement
+        description: "settlement.csv: what the bank settled for that day's payments."
+        config:
+          meta:
+            external_location: "read_csv('{{ var('raw_dir') }}/{{ var('day') }}/settlement.csv', all_varchar = true, header = true, union_by_name = true, filename = true, auto_detect = true)"
+      - name: fx_rates
+        description: "fx_rates.csv: the euro value of one unit of each currency for that day."
+        config:
+          meta:
+            external_location: "read_csv('{{ var('raw_dir') }}/{{ var('day') }}/fx_rates.csv', all_varchar = true, header = true, union_by_name = true, filename = true, auto_detect = true)"
+      - name: file_text
+        description: "The same three files as plain text, to check their header line before anything is loaded (contract C19)."
+        config:
+          meta:
+            external_location: "read_text(['{{ var('raw_dir') }}/{{ var('day') }}/payments.csv', '{{ var('raw_dir') }}/{{ var('day') }}/settlement.csv', '{{ var('raw_dir') }}/{{ var('day') }}/fx_rates.csv'])"

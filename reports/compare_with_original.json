@@ -1,0 +1,63 @@
+{
+ "day": "2026-12-07",
+ "seconds": {
+  "original_pipeline": 0.9,
+  "dbt_build_with_tests": 12.4
+ },
+ "rows": {
+  "raw": [
+   20854,
+   20854
+  ],
+  "clean": [
+   20711,
+   20711
+  ],
+  "rejected": [
+   143,
+   143
+  ]
+ },
+ "same_rejected_rows_and_reasons": true,
+ "P3_euro_cents_differ": {
+  "original minus dbt = +1 cent": 58
+ },
+ "same_minor_units": true,
+ "recon_breaks": {
+  "original": {
+   "amount differs": 5,
+   "bank settled a failed payment": 2,
+   "missing in bank": 10,
+   "missing in our data": 3
+  },
+  "dbt": {
+   "amount differs": 5,
+   "bank settled a failed payment": 2,
+   "missing in bank": 10,
+   "missing in our data": 3
+  }
+ },
+ "fraud_flags": {
+  "original": {
+   "R1 velocity": 15,
+   "R2 country mismatch": 19,
+   "R3 card testing": 13
+  },
+  "dbt": {
+   "R1 velocity": 47,
+   "R2 country mismatch": 19,
+   "R3 card testing": 25
+  },
+  "flagged_by_original_but_not_dbt": 0,
+  "original_recall_precision": {
+   "fraud_payments_caught": "43 of 87",
+   "recall": 0.494,
+   "precision": 0.915
+  },
+  "dbt_recall_precision": {
+   "fraud_payments_caught": "87 of 87",
+   "recall": 1.0,
+   "precision": 0.956
+  }
+ }
+}

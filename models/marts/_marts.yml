@@ -1,0 +1,296 @@
+version: 2
+
+# Marts are incremental by load day, and their column names and types are an enforced dbt contract:
+# a change that alters them fails the build instead of reaching the people who read these tables.
+
+models:
+  - name: fct_payments
+    description: >
+      Clean payments and refunds of every loaded day: each valid row once, amounts in integer minor units (C9) and in
+      euro cents rounded half to even (C10), time in UTC (C11). A row keeps the UTC day of its moment, even when it
+      arrived in another day's file (G8).
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: load_day
+        data_type: date
+        description: "Day of the file the row came in."
+        constraints: [{type: not_null}]
+      - name: day
+        data_type: date
+        description: "UTC day of the payment moment."
+        constraints: [{type: not_null}]
+      - name: is_file_day
+        data_type: boolean
+        description: "True when day = load_day. Only these rows take part in the day's reconciliation and fraud rules."
+        constraints: [{type: not_null}]
+      - name: payment_id
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: created_at_utc
+        data_type: timestamp
+        constraints: [{type: not_null}]
+      - name: merchant_id
+        data_type: varchar
+      - name: card_id
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - name: card_country
+        data_type: varchar
+      - name: ip_country
+        data_type: varchar
+      - name: currency
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('currencies')
+                field: currency
+      - name: amount_minor
+        data_type: bigint
+        description: "Amount in the currency's minor unit (cents, yen, fils). Always positive; refunds are a type, not a sign."
+        constraints: [{type: not_null}]
+        data_tests:
+          - is_positive
+      - name: amount_eur_cents
+        data_type: bigint
+        constraints: [{type: not_null}]
+      - name: payment_type
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [payment, refund]
+      - name: original_payment_id
+        data_type: varchar
+        description: "For a refund, the payment it refunds."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_payments')
+                field: payment_id
+              config:
+                where: "payment_type = 'refund'"
+      - name: status
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [succeeded, failed]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, payment_id]
+
+  - name: fct_rejected_rows
+    description: "Rejected rows of the payments files, each with its reason and the row as delivered (C1, C3 to C8)."
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: load_day
+        data_type: date
+        constraints: [{type: not_null}]
+      - name: line_no
+        data_type: bigint
+        constraints: [{type: not_null}]
+      - name: payment_id
+        data_type: varchar
+      - name: reason
+        data_type: varchar
+        constraints: [{type: not_null}]
+      - {name: created_at, data_type: varchar}
+      - {name: merchant_id, data_type: varchar}
+      - {name: card_id, data_type: varchar}
+      - {name: card_country, data_type: varchar}
+      - {name: ip_country, data_type: varchar}
+      - {name: amount, data_type: varchar}
+      - {name: currency, data_type: varchar}
+      - {name: payment_type, data_type: varchar}
+      - {name: original_payment_id, data_type: varchar}
+      - {name: status, data_type: varchar}
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, line_no]
+
+  - name: fct_settlement
+    description: "The bank's settlement files, every loaded day."
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: load_day, data_type: date, constraints: [{type: not_null}]}
+      - {name: bank_ref, data_type: varchar}
+      - {name: payment_id, data_type: varchar, constraints: [{type: not_null}]}
+      - {name: currency, data_type: varchar}
+      - {name: gross_minor, data_type: bigint, constraints: [{type: not_null}]}
+      - {name: fee_minor, data_type: bigint, constraints: [{type: not_null}]}
+      - {name: net_minor, data_type: bigint, constraints: [{type: not_null}]}
+
+  - name: fct_recon_breaks
+    description: >
+      Differences between our clean data and the bank's file, per day (C12, C13). For amount breaks the two amounts are
+      the gross in minor units (refunds negative); for 'fee differs' they are the fee by the contract's formula and the
+      bank's fee; for 'net differs', gross minus fee and the bank's net.
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: load_day, data_type: date, constraints: [{type: not_null}]}
+      - {name: payment_id, data_type: varchar, constraints: [{type: not_null}]}
+      - name: kind
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['missing in bank', 'missing in our data', 'bank settled a failed payment', 'amount differs',
+                         'fee differs', 'net differs']
+      - {name: expected_minor, data_type: bigint, description: "Our value (or the contract's formula)."}
+      - {name: bank_minor, data_type: bigint, description: "The bank's value."}
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, payment_id, kind]
+
+  - name: fct_fraud_flags
+    description: >
+      Payments flagged by the three fraud rules, per day (C15 to C17). R1 and R3 flag every payment of a qualifying
+      window, the whole burst (G1). Failed attempts count (G2) and the limits are inclusive (G3).
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: load_day, data_type: date, constraints: [{type: not_null}]}
+      - name: payment_id
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_payments')
+                field: payment_id
+      - name: rule
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['R1 velocity', 'R2 country mismatch', 'R3 card testing']
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, payment_id, rule]
+
+unit_tests:
+  # Finding P3 (contract C10): euro cents were rounded half away from zero. 58.50 CHF x 1.05 = 61.425 EUR -> 61.42.
+  - name: euro_cents_are_rounded_half_to_even
+    model: int_payments_decided
+    given:
+      - input: ref('int_payments_checked')
+        format: csv
+        rows: |
+          load_day,line_no,payment_id,amount,currency,row_reason
+          2026-12-07,1,pay_000000000001,58.50,CHF,
+          2026-12-07,2,pay_000000000002,58.70,CHF,
+          2026-12-07,3,pay_000000000003,0.500,KWD,
+          2026-12-07,4,pay_000000000004,10.00,XXX,
+      - input: ref('int_refunds_checked')
+        format: csv
+        rows: |
+          load_day,line_no,refund_reason
+      - input: ref('stg_fx_rates')
+        format: csv
+        rows: |
+          load_day,currency,eur_per_unit
+          2026-12-07,CHF,1.05
+          2026-12-07,KWD,2.98
+    expect:
+      format: csv
+      rows: |
+        payment_id,reason,amount_eur_cents_if_clean
+        pay_000000000001,,6142
+        pay_000000000002,,6164
+        pay_000000000003,,149
+        pay_000000000004,no fx rate for the currency,
+
+  # Finding P4 (contract C13, gap G7): the bank's fee was never checked.
+  - name: a_wrong_bank_fee_is_a_break
+    model: fct_recon_breaks
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          load_day
+          2026-12-07
+      - input: ref('fct_payments')
+        format: csv
+        rows: |
+          load_day,payment_id,payment_type,amount_minor,status,is_file_day
+          2026-12-07,pay_0000000000f1,payment,10000,succeeded,true
+          2026-12-07,pay_0000000000f2,payment,10000,succeeded,true
+          2026-12-07,pay_0000000000f3,payment,10000,succeeded,true
+          2026-12-07,pay_0000000000f4,refund,2500,succeeded,true
+      - input: ref('fct_settlement')
+        format: csv
+        rows: |
+          load_day,payment_id,gross_minor,fee_minor,net_minor
+          2026-12-07,pay_0000000000f1,10000,165,9835
+          2026-12-07,pay_0000000000f2,10000,999,9001
+          2026-12-07,pay_0000000000f3,10000,165,9800
+          2026-12-07,pay_0000000000f4,-2500,0,-2500
+    expect:
+      format: csv
+      rows: |
+        payment_id,kind,expected_minor,bank_minor
+        pay_0000000000f2,fee differs,165,999
+        pay_0000000000f3,net differs,9835,9800
+
+  # Finding P7 (gap G1): R1 and R3 flagged only the 5th (3rd) payment onwards, not the whole burst.
+  - name: fraud_rules_flag_the_whole_burst
+    model: fct_fraud_flags
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          load_day
+          2026-12-07
+      - input: ref('fct_payments')
+        format: csv
+        rows: |
+          load_day,payment_id,card_id,merchant_id,created_at_utc,amount_eur_cents,card_country,ip_country,payment_type,is_file_day
+          2026-12-07,pay_v1,card_v,mer_1,2026-12-07 09:00:00,2000,FR,FR,payment,true
+          2026-12-07,pay_v2,card_v,mer_1,2026-12-07 09:02:00,2000,FR,FR,payment,true
+          2026-12-07,pay_v3,card_v,mer_1,2026-12-07 09:05:00,2000,FR,FR,payment,true
+          2026-12-07,pay_v4,card_v,mer_1,2026-12-07 09:08:00,2000,FR,FR,payment,true
+          2026-12-07,pay_v5,card_v,mer_1,2026-12-07 09:10:00,2000,FR,FR,payment,true
+          2026-12-07,pay_n1,card_n,mer_1,2026-12-07 09:00:00,2000,FR,FR,payment,true
+          2026-12-07,pay_n2,card_n,mer_1,2026-12-07 09:02:00,2000,FR,FR,payment,true
+          2026-12-07,pay_n3,card_n,mer_1,2026-12-07 09:05:00,2000,FR,FR,payment,true
+          2026-12-07,pay_n4,card_n,mer_1,2026-12-07 09:08:00,2000,FR,FR,payment,true
+          2026-12-07,pay_n5,card_n,mer_1,2026-12-07 09:10:01,2000,FR,FR,payment,true
+          2026-12-07,pay_t1,card_t,mer_1,2026-12-07 09:00:00,50,FR,FR,payment,true
+          2026-12-07,pay_t2,card_t,mer_2,2026-12-07 09:30:00,50,FR,FR,payment,true
+          2026-12-07,pay_t3,card_t,mer_1,2026-12-07 10:00:00,50,FR,FR,payment,true
+          2026-12-07,pay_c1,card_c,mer_1,2026-12-07 09:00:00,80,FR,FR,payment,true
+          2026-12-07,pay_c2,card_c,mer_1,2026-12-07 09:10:00,80,FR,FR,payment,true
+          2026-12-07,pay_c3,card_c,mer_1,2026-12-07 09:20:00,80,FR,FR,payment,true
+          2026-12-07,pay_m1,card_m,mer_1,2026-12-07 12:00:00,50000,FR,US,payment,true
+          2026-12-07,pay_m2,card_m,mer_1,2026-12-07 13:00:00,49999,FR,US,payment,true
+    expect:
+      format: csv
+      rows: |
+        payment_id,rule
+        pay_v1,R1 velocity
+        pay_v2,R1 velocity
+        pay_v3,R1 velocity
+        pay_v4,R1 velocity
+        pay_v5,R1 velocity
+        pay_t1,R3 card testing
+        pay_t2,R3 card testing
+        pay_t3,R3 card testing
+        pay_m1,R2 country mismatch

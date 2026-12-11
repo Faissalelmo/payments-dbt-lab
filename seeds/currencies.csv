@@ -1,0 +1,9 @@
+currency,exponent,minor_per_major
+EUR,2,100
+USD,2,100
+GBP,2,100
+CHF,2,100
+SEK,2,100
+MAD,2,100
+JPY,0,1
+KWD,3,1000

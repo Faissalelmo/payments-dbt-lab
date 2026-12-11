@@ -1,0 +1,128 @@
+version: 2
+
+models:
+  - name: int_payments_checked
+    description: >
+      Every row of the payments file with the first row check it failed (contract C3 to C7): duplicates, missing card,
+      unknown currency, amount (plain digits only, positive, not more decimals than the currency allows), timestamp
+      with an offset, type and status. Valid rows also get their UTC time and their exact amount in minor units.
+    columns:
+      - name: row_reason
+        description: "First failed row check, or null."
+
+  - name: int_refunds_checked
+    description: >
+      Refund checks that need other rows (contract C8): the original is a known succeeded payment, in the same
+      currency, and refunds counted in time order do not go over it. Earlier loaded days are taken into account.
+
+  - name: int_payments_decided
+    description: "Every row of the payments file once, with its final reason (null = clean) and its euro value."
+    columns:
+      - name: reason
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['conflicting duplicate', 'duplicate', 'missing card', 'unknown currency',
+                         'amount is not a number', 'amount not positive', 'too many decimals', 'bad timestamp',
+                         'unknown type', 'unknown status', 'refund without payment', 'payment with an original payment',
+                         'refund of unknown payment', 'refund in another currency', 'refund larger than payment',
+                         'no fx rate for the currency']
+
+unit_tests:
+  # Finding P1 (contract C5, gap G6): the first pipeline booked "1e3" as 1,000.00 EUR.
+  - name: amount_text_must_be_plain_digits
+    description: "Only digits, optionally a point and decimals. Exponents, signs, spaces and lone points are rejected."
+    model: int_payments_checked
+    given:
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          load_day,line_no,payment_id,created_at,merchant_id,card_id,card_country,ip_country,amount,currency,payment_type,original_payment_id,status
+          2026-12-07,1,pay_000000000001,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,1e3,EUR,payment,,succeeded
+          2026-12-07,2,pay_000000000002,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,1E-2,EUR,payment,,succeeded
+          2026-12-07,3,pay_000000000003,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,+5.00,EUR,payment,,succeeded
+          2026-12-07,4,pay_000000000004,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,12.,EUR,payment,,succeeded
+          2026-12-07,5,pay_000000000005,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,.50,EUR,payment,,succeeded
+          2026-12-07,6,pay_000000000006,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,12.50,EUR,payment,,succeeded
+          2026-12-07,7,pay_000000000007,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,1250,JPY,payment,,succeeded
+          2026-12-07,8,pay_000000000008,2026-12-07T10:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,1.250,KWD,payment,,succeeded
+      - input: ref('currencies')
+        format: csv
+        rows: |
+          currency,exponent,minor_per_major
+          EUR,2,100
+          JPY,0,1
+          KWD,3,1000
+    expect:
+      format: csv
+      rows: |
+        payment_id,row_reason,amount_minor
+        pay_000000000001,amount is not a number,
+        pay_000000000002,amount is not a number,
+        pay_000000000003,amount is not a number,
+        pay_000000000004,amount is not a number,
+        pay_000000000005,amount is not a number,
+        pay_000000000006,,1250
+        pay_000000000007,,1250
+        pay_000000000008,,1250
+
+  # Finding P2 (contract C6, gap G5): a timestamp without an offset was read as UTC.
+  - name: timestamp_needs_an_offset
+    model: int_payments_checked
+    given:
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          load_day,line_no,payment_id,created_at,merchant_id,card_id,card_country,ip_country,amount,currency,payment_type,original_payment_id,status
+          2026-12-07,1,pay_000000000001,2026-12-07T10:00:00,mer_0001,card_aaaaaaaaaa,FR,FR,10.00,EUR,payment,,succeeded
+          2026-12-07,2,pay_000000000002,2026-12-07T25:00:00Z,mer_0001,card_aaaaaaaaaa,FR,FR,10.00,EUR,payment,,succeeded
+          2026-12-07,3,pay_000000000003,2026-12-07T23:58:00+02:00,mer_0001,card_aaaaaaaaaa,FR,FR,10.00,EUR,payment,,succeeded
+          2026-12-07,4,pay_000000000004,2026-12-06T20:00:00-05:00,mer_0001,card_aaaaaaaaaa,FR,FR,10.00,EUR,payment,,succeeded
+      - input: ref('currencies')
+        format: csv
+        rows: |
+          currency,exponent,minor_per_major
+          EUR,2,100
+    expect:
+      format: csv
+      rows: |
+        payment_id,row_reason,created_at_utc
+        pay_000000000001,bad timestamp,
+        pay_000000000002,bad timestamp,
+        pay_000000000003,,2026-12-07 21:58:00
+        pay_000000000004,,2026-12-07 01:00:00
+
+  # Finding P5 (contract C8, gap G4): all refunds were rejected when together they went over the payment.
+  - name: only_the_refund_that_goes_over_is_rejected
+    model: int_refunds_checked
+    overrides:
+      macros:
+        is_incremental: false
+      vars:
+        ignore_earlier_loads: true
+    given:
+      - input: ref('stg_payments')
+        format: csv
+        rows: |
+          load_day
+          2026-12-07
+      - input: ref('int_payments_checked')
+        format: csv
+        rows: |
+          load_day,line_no,payment_id,currency,payment_type,original_payment_id,status,row_reason,created_at_utc,amount_minor
+          2026-12-07,1,pay_0000000000a1,EUR,payment,,succeeded,,2026-12-07 10:00:00,10000
+          2026-12-07,2,pay_0000000000a2,EUR,refund,pay_0000000000a1,succeeded,,2026-12-07 11:00:00,6000
+          2026-12-07,3,pay_0000000000a3,EUR,refund,pay_0000000000a1,succeeded,,2026-12-07 12:00:00,5000
+          2026-12-07,4,pay_0000000000b1,EUR,payment,,succeeded,,2026-12-07 10:00:00,10000
+          2026-12-07,5,pay_0000000000b2,EUR,refund,pay_0000000000b1,succeeded,,2026-12-07 11:00:00,6000
+          2026-12-07,6,pay_0000000000b3,EUR,refund,pay_0000000000b1,succeeded,,2026-12-07 12:00:00,4000
+          2026-12-07,7,pay_0000000000c2,USD,refund,pay_0000000000b1,succeeded,,2026-12-07 13:00:00,100
+    expect:
+      format: csv
+      rows: |
+        line_no,refund_reason
+        2,
+        3,refund larger than payment
+        5,
+        6,
+        7,refund in another currency

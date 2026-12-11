@@ -1,0 +1,42 @@
+# On every push, on pull requests and by hand: dbt build (models, data tests, unit tests), the ported pytest suite,
+# the 1-million-payment volume test, and the dbt docs site.
+name: dbt
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python gen/generate.py --day 2026-12-07
+      - name: dbt build
+        run: dbt build --full-refresh
+      - name: Ported tests
+        run: python -m pytest -q -rfE --junitxml=results/ci/junit.xml
+      - name: Volume test (1 million payments)
+        run: python -m pytest -q -m volume --junitxml=results/ci/junit-volume.xml
+      - name: dbt docs
+        if: always()
+        run: dbt docs generate --static
+      - name: Save results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results
+          path: |
+            results/ci/
+            target/static_index.html
+          retention-days: 30

@@ -1,0 +1,9 @@
+payments_dbt_lab:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'warehouse.duckdb') }}"
+      threads: 4
+      settings:
+        TimeZone: UTC

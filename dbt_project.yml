@@ -1,0 +1,35 @@
+name: payments_dbt_lab
+version: "1.0.0"
+config-version: 2
+profile: payments_dbt_lab
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # where the daily folders are: <raw_dir>/<YYYY-MM-DD>/{payments,settlement,fx_rates}.csv
+  raw_dir: data/raw
+  # the day to load; '*' loads every day folder found (first load, or a full rebuild)
+  day: "*"
+
+models:
+  payments_dbt_lab:
+    staging:
+      +schema: staging
+      +materialized: table
+    intermediate:
+      +schema: intermediate
+      +materialized: table
+    marts:
+      +schema: marts
+
+seeds:
+  payments_dbt_lab:
+    +schema: reference
+    currencies:
+      +column_types: {currency: varchar, exponent: integer, minor_per_major: bigint}
+    file_columns:
+      +column_types: {file: varchar, column_name: varchar}

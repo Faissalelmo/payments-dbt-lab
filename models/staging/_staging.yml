@@ -1,0 +1,74 @@
+version: 2
+
+models:
+  - name: stg_file_headers
+    description: >
+      One row per input file with its header line, compared by name with the agreed columns (seed file_columns).
+      A missing or renamed column fails the test below, and dbt build skips every model that reads the files
+      (contract C19, finding P8). An extra column only warns: it is ignored, never read into another column.
+    columns:
+      - name: file_path
+        data_tests: [not_null, unique]
+      - name: missing_columns
+        description: "Agreed columns the file does not have."
+        data_tests:
+          - list_is_empty:
+              config:
+                severity: error
+      - name: extra_columns
+        description: "Columns the file has that were not agreed. Ignored by the load."
+        data_tests:
+          - list_is_empty:
+              config:
+                severity: warn
+
+  - name: stg_payments
+    description: "payments.csv as delivered: every row as text, read by column name, with its day folder and line number."
+    columns:
+      - name: load_day
+        description: "The day folder the file came from: the processor sends one file per UTC day."
+        data_tests: [not_null]
+      - name: line_no
+        description: "Line number of the row within its file (1 = first data line)."
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, line_no]
+
+  - name: stg_settlement
+    description: "settlement.csv: the bank's file, typed (gross, fee and net in minor units)."
+    columns:
+      - name: payment_id
+        data_tests: [not_null]
+      - name: net_minor
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, payment_id]
+
+  - name: stg_fx_rates
+    description: "fx_rates.csv: euro value of one unit of each currency, for the day of the file."
+    columns:
+      - name: currency
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('currencies')
+                field: currency
+      - name: eur_per_unit
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [load_day, currency]
+
+seeds:
+  - name: currencies
+    description: "The 8 accepted currencies and their ISO 4217 number of decimals (JPY 0, KWD 3, the others 2)."
+    columns:
+      - name: currency
+        data_tests: [unique, not_null]
+  - name: file_columns
+    description: "The agreed columns of each input file (docs/file_formats.md)."
