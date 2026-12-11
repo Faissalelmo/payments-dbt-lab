@@ -1,5 +1,7 @@
 # Payments dbt lab
 
+![Model layers and measured results](docs/overview.svg)
+
 A nightly **card payment pipeline built with dbt** (dbt-core and DuckDB). It loads the processor's file, rejects bad rows with a reason, keeps money exact to the cent in 8 currencies, reconciles with the bank's settlement file, checks the bank's fee, and flags fraud.
 
 It is the second half of [payment-data-qa-lab](https://github.com/Faissalelmo/payment-data-qa-lab). There, a first pipeline written in plain SQL was tested against a data contract, and 89 tests found **8 real bugs**. Here the same pipeline is rebuilt the dbt way from the same spec, every bug is fixed, and each fix has a test that runs on every build.
